@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>R4 Processing Portal</title>
+<link rel="stylesheet" href="./process-portal.css">
+</head>
+<body>
+<div class="topnav">
+  <div class="brand">R4 Processing Portal</div>
+  <div class="navlinks" id="navlinks"></div>
+  <div class="role-switch">
+    <div class="role-pill">
+      <button id="role-planner" class="active" onclick="setRole('Planner')">Planner</button>
+      <button id="role-admin" onclick="setRole('Admin')">Admin</button>
+    </div>
+  </div>
+</div>
+
+<div class="page" id="page"></div>
+
+<div class="modal-overlay" id="modal-overlay">
+  <div class="modal">
+    <div class="icon-circle">✓</div>
+    <h3 id="modal-title">The data has started processing</h3>
+    <p id="modal-sub">RPA will begin working through each business unit in sequence.</p>
+    <button class="btn btn-primary" style="width:100%; justify-content:center;" onclick="closeModal()">OK</button>
+  </div>
+</div>
+
+<script>
+/* ============== ANIMATION ============== */
+let animationInterval = null;
+
+function startRPAAnimation(){
+  if(animationInterval) clearInterval(animationInterval);
+  
+  animationInterval = setInterval(() => {
+    // Increment progress for running processes
+    rpa_bu_process.forEach(b => {
+      if(b.status === 'running' && b.progress < 100){
+        b.progress += Math.random() * 8 + 2; // Random increment between 2-10%
+        if(b.progress >= 100){
+          b.progress = 100;
+          b.status = 'finished';
+        }
+      }
+    });
+    
+    // Re-render if on RPA page
+    if(currentTab === 'rpa' && activeExceptionId !== 'rpa-detail'){
+      render();
+    }
+  }, 1000); // Update every 1 second
+}
+
+function stopRPAAnimation(){
+  if(animationInterval){
+    clearInterval(animationInterval);
+    animationInterval = null;
+  }
+}
+
+/* ============== STATE ============== */
+let role = 'Planner';
+let currentTab = 'dashboard';
+
+/* ---- Uploads -----------------------------------------------------------
+   UPLOAD_STEPS describes every file the flow needs, in stepper order.
+   todaysFileUploads is the "inbox" for today's batch: null = not received
+   yet, an object = already on file. A step is skipped automatically when
+   its file is already in todaysFileUploads — no separate flags to keep
+   in sync elsewhere.
+--------------------------------------------------------------------------*/
+const UPLOAD_STEPS = [
+  { key: 'route', dot: 1, title: 'Route File Upload'},
+  { key: 'order', dot: 2, title: 'Order File Upload'},
+];
+
+let todaysFileUploads = {
+  route: null,
+  order: { fileName: 'order_file.xlsx', uploadedAt: '01/07/2026 09:12', reused: true },
+  order: null
+  
+};
+
+let uploadStep = 1; // dot position: 1 route, 2 order, 3 validation, 4 done
+
+let exceptions = [
+  { id:1, date:'24/06/26', routeId:'123456', bu:'Co-load', arrival:'18:00', priority:'High', cause:'Missing Route', type:'route', status:'open' },
+  { id:2, date:'24/06/26', routeId:'118820', bu:'McDonald', arrival:'18:00', priority:'High', cause:'Missing Driver License', type:'driver', status:'open' },
+  { id:3, date:'23/06/26', routeId:'104432', bu:'Frozen', arrival:'15:30', priority:'Medium', cause:'Invalid Checkpoint', type:'route', status:'open' },
+];
+
+let activeExceptionId = null;
+
+let manualTasks = [
+  { date:'24/06/26', routeId:'123456', bu:'McDonald', arrival:'18:00', priority:'High', cause:'Unable to download PDF', status:'open' },
+  { date:'23/06/26', routeId:'109981', bu:'ThaiFood', arrival:'11:15', priority:'Medium', cause:'Unable to download PDF', status:'open' },
+];
+
+let distributions = [
+  { date:'22/06/26', routeId:'220145', bu:'Frozen', arrival:'09:40', priority:'Low', cause:'Sent to Solution Team', status:'resolved' },
+  { date:'23/06/26', routeId:'109981', bu:'ThaiFood', arrival:'11:15', priority:'Medium', cause:'Pending distribution', status:'open' },
+];
+
+let rpa_bu_process = [
+  { name:'ThaiFood', status:'running', progress:10 },
+  { name:'Frozen', status:'running', progress:42 },
+  { name:'Co-load', status:'queued', progress:0 },
+  { name:'McDonald', status:'running', progress:5 },
+];
+let recentUploads = [
+  { file:'order.xlsx', status:'Completed' },
+  { file:'routefile.xlsx', status:'Validation' },
+];
+
+// Navigation Bar
+const NAV = [
+  { id:'dashboard', label:'Dashboard' },
+  { id:'uploads', label:'Uploads' },
+  { id:'exceptions', label:'Exception Queue' },
+  { id:'rpa', label:'RPA Process' },
+  { id:'distribution', label:'Document Distribution' },
+];
+
+const admin_nav = [
+  {id: 'dashboard', label: 'Dashboard'},
+  {id: 'exceptions', label: ' Exception Queue'},
+  {id: 'manual', label: 'Manual Taks'},
+  {id: 'rpa', label: 'RPA Process'},  
+  {id: 'distribution', label: 'Document Distribution'},
+]
+
+/* ============== NAV RENDER ============== */
+function renderNav(){
+  const el = document.getElementById('navlinks');
+  const activeNav = role === 'Admin' ? admin_nav : NAV;
+  el.innerHTML = activeNav.map(n=>{
+    let count = '';
+    if(n.id==='exceptions'){
+      const openCount = exceptions.filter(e=>e.status==='open').length;
+      if(openCount>0) count = `<span class="badge-count">${openCount}</span>`;
+    }
+    return `<button class="${currentTab===n.id?'active':''}" onclick="goTo('${n.id}')">${n.label}${count}</button>`;
+  }).join('');
+}
+
+function setRole(r){
+  role = r;
+  document.getElementById('role-planner').classList.toggle('active', r==='Planner');
+  document.getElementById('role-admin').classList.toggle('active', r==='Admin');
+  render();
+}
+
+function goTo(tab){
+  currentTab = tab;
+  if(tab==='uploads'){ uploadStep = initialUploadDot(); }
+  // if(tab==='rpa'){ startRPAAnimation(); }
+  // else { stopRPAAnimation(); }
+  activeExceptionId = null;
+  render();
+  window.scrollTo({top:0, behavior:'smooth'});
+}
+
+function openModal(fromRelease){
+  document.getElementById('modal-title').textContent = fromRelease ? 'Records released for processing' : 'The data has started processing';
+  document.getElementById('modal-sub').textContent = fromRelease
+    ? 'The corrected records will rejoin the automation queue and run on the next available slot.'
+    : 'RPA will begin working through each business unit in sequence.';
+  document.getElementById('modal-overlay').classList.add('open');
+}
+function closeModal(){
+  document.getElementById('modal-overlay').classList.remove('open');
+  currentTab = 'rpa';
+  render();
+}
+
+/* ============== HELPERS ============== */
+function priorityPill(p){
+  const cls = p==='High' ? 'pill-high' : (p==='Medium' ? 'pill-medium' : 'pill-low');
+  return `<span class="pill ${cls}">${p}</span>`;
+}
+function openExceptionsCount(){ return exceptions.filter(e=>e.status==='open').length; }
+
+// Is this file already on record for today's batch?
+function isOnFileToday(key){ return !!todaysFileUploads[key]; }
+
+// Walk forward from a dot position to the next step that still needs action,
+// skipping any upload step whose file is already on file today.
+function nextUploadDot(from){
+  let dot = from + 1;
+  while (dot <= UPLOAD_STEPS.length){
+    const step = UPLOAD_STEPS.find(s => s.dot === dot);
+    if (step && isOnFileToday(step.key)){ dot++; continue; }
+    break;
+  }
+  return dot;
+}
+function initialUploadDot(){ return nextUploadDot(0); }
+
+
+/* ============== ROUTER ============== */
+</script>
+<script src="./main.js"></script>
+<script src="./dashboard.js"></script>
+<script src="./upload.js"></script>
+<script src="./distribution.js"></script>
+<script src="./exception.js"></script>
+<script src="./rpa.js"></script>
+<script src="./manual.js"></script>
+<script>
+  
+function render(){
+  renderNav();
+  let html = '';
+  switch(currentTab){
+    case 'dashboard': html = pageDashboard(); break;
+    case 'uploads': html = pageUploads(); break;
+    case 'exceptions': html = pageExceptions(); break;
+    case 'manual': html = pageManual(); break;
+    case 'rpa': html = pageRPA(); break;
+    case 'distribution': html = pageDistribution(); break;
+    default: html = pageDashboard();
+  }
+  document.getElementById('page').innerHTML = html;
+}
+
+render();
+</script>
+</body>
+</html>
